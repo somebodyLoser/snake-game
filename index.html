@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#0b0e18">
+<title>贪吃蛇 · Snake</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: radial-gradient(circle at 50% 0%, #1b2140 0%, #0b0e18 62%);
+    color: #e8ecff;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+    padding: 12px; gap: 10px;
+    overflow: hidden;
+    user-select: none;
+  }
+  .hud {
+    display: flex; align-items: center; gap: 18px;
+    font-size: 14px; letter-spacing: .3px;
+    color: #93a3c6;
+  }
+  .hud b { color: #8bffc0; font-size: 17px; margin-left: 6px; }
+  .hud b.best { color: #ffd479; }
+
+  .stage { position: relative; line-height: 0; }
+  canvas {
+    display: block;
+    border-radius: 14px;
+    box-shadow: 0 12px 34px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .06);
+    touch-action: none;
+  }
+
+  .overlay {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 10px; padding: 16px; text-align: center;
+    background: rgba(9, 12, 24, .82);
+    border-radius: 14px;
+    transition: opacity .18s ease;
+  }
+  .overlay.hidden { opacity: 0; pointer-events: none; }
+  .overlay .title { font-size: 26px; font-weight: 700; letter-spacing: 1px; }
+  .overlay .sub { font-size: 14px; color: #9fb0d0; line-height: 1.5; }
+  .overlay button {
+    margin-top: 4px; padding: 11px 26px;
+    font-size: 15px; font-weight: 600; font-family: inherit;
+    color: #062018;
+    background: linear-gradient(180deg, #8bffc0, #3ddc91);
+    border: 0; border-radius: 999px; cursor: pointer;
+    box-shadow: 0 8px 20px rgba(61, 220, 145, .28);
+  }
+  .overlay button:active { transform: scale(.96); }
+
+  .pad {
+    display: grid; gap: 8px;
+    grid-template-columns: repeat(3, 58px);
+    grid-template-rows: repeat(2, 46px);
+  }
+  .dbtn {
+    font-size: 15px; font-family: inherit; color: #c9d6f5;
+    background: rgba(255, 255, 255, .07);
+    border: 1px solid rgba(255, 255, 255, .1);
+    border-radius: 12px; cursor: pointer; touch-action: manipulation;
+  }
+  .dbtn:active { background: rgba(139, 255, 192, .22); }
+  .pad .up    { grid-column: 2; grid-row: 1; }
+  .pad .left  { grid-column: 1; grid-row: 2; }
+  .pad .down  { grid-column: 2; grid-row: 2; }
+  .pad .right { grid-column: 3; grid-row: 2; }
+</style>
+</head>
+<body>
+
+<div class="hud">
+  <span>分数<b id="score">0</b></span>
+  <span>最高<b id="best" class="best">0</b></span>
+</div>
+
+<div class="stage">
+  <canvas id="cv"></canvas>
+  <div class="overlay" id="overlay">
+    <div class="title" id="ovTitle">贪吃蛇</div>
+    <div class="sub" id="ovSub">滑动屏幕，或用方向键 / WASD 控制</div>
+    <button id="startBtn">开始</button>
+  </div>
+</div>
+
+<div class="pad">
+  <button class="dbtn up"    data-dir="up">▲</button>
+  <button class="dbtn left"  data-dir="left">◀</button>
+  <button class="dbtn down"  data-dir="down">▼</button>
+  <button class="dbtn right" data-dir="right">▶</button>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const GRID = 20;
+  const BASE_STEP = 150;
+  const MIN_STEP = 70;
+
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const bestEl = document.getElementById('best');
+  const overlay = document.getElementById('overlay');
+  const ovTitle = document.getElementById('ovTitle');
+  const ovSub = document.getElementById('ovSub');
+  const startBtn = document.getElementById('startBtn');
+
+  let size = 320, cell = 16, dpr = 1;
+  let state = 'idle';                       // idle | running | paused | dead
+  let snake = [];
+  let dir = { x: 1, y: 0 };
+  let queue = [];
+  let food = { x: 0, y: 0 };
+  let score = 0;
+  let best = Number(localStorage.getItem('snake.best') || 0) || 0;
+  let stepMs = BASE_STEP;
+  let acc = 0;
+  let lastTime = 0;
+  let pulse = 0;
+
+  bestEl.textContent = String(best);
+
+  /* ---------- 工具 ---------- */
+
+  function roundRect(x, y, w, h, r) {
+    if (ctx.roundRect) {
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, r);
+      return;
+    }
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  /* ---------- 布局 ---------- */
+
+  function layout() {
+    const hudH = document.querySelector('.hud').offsetHeight;
+    const padH = document.querySelector('.pad').offsetHeight;
+    const vw = Math.min(window.innerWidth, document.documentElement.clientWidth || window.innerWidth);
+    const vh = Math.min(window.innerHeight, document.documentElement.clientHeight || window.innerHeight);
+    const availW = vw - 24;
+    const availH = vh - hudH - padH - 56;
+    let s = Math.min(availW, availH);
+    s = Math.max(200, Math.floor(s / GRID) * GRID);
+    size = s;
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cv.style.width = size + 'px';
+    cv.style.height = size + 'px';
+    cv.width = Math.round(size * dpr);
+    cv.height = Math.round(size * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cell = size / GRID;
+    draw();
+  }
+
+  /* ---------- 游戏状态 ---------- */
+
+  function reset() {
+    const mid = Math.floor(GRID / 2);
+    snake = [
+      { x: mid, y: mid },
+      { x: mid - 1, y: mid },
+      { x: mid - 2, y: mid }
+    ];
+    dir = { x: 1, y: 0 };
+    queue = [];
+    score = 0;
+    stepMs = BASE_STEP;
+    acc = 0;
+    placeFood();
+    scoreEl.textContent = '0';
+    draw();
+  }
+
+  function placeFood() {
+    const free = [];
+    for (let y = 0; y < GRID; y++) {
+      for (let x = 0; x < GRID; x++) {
+        if (!snake.some(s => s.x === x && s.y === y)) free.push({ x, y });
+      }
+    }
+    if (!free.length) { win(); return; }
+    food = free[Math.floor(Math.random() * free.length)];
+  }
+
+  function showOverlay(title, sub, btn) {
+    ovTitle.textContent = title;
+    ovSub.textContent = sub;
+    startBtn.textContent = btn;
+    overlay.classList.remove('hidden');
+  }
+
+  function hideOverlay() {
+    overlay.classList.add('hidden');
+  }
+
+  function start() {
+    reset();
+    state = 'running';
+    lastTime = performance.now();
+    hideOverlay();
+  }
+
+  function pause() {
+    if (state !== 'running') return;
+    state = 'paused';
+    showOverlay('已暂停', '按空格或点下面的按钮继续', '继续');
+  }
+
+  function resume() {
+    if (state !== 'paused') return;
+    state = 'running';
+    lastTime = performance.now();
+    hideOverlay();
+  }
+
+  function die() {
+    state = 'dead';
+    if (score > best) {
+      best = score;
+      localStorage.setItem('snake.best', String(best));
+      bestEl.textContent = String(best);
+    }
+    showOverlay('游戏结束', '本局 ' + score + ' 分 · 最高 ' + best + ' 分', '再来一局');
+  }
+
+  function win() {
+    state = 'dead';
+    if (score > best) {
+      best = score;
+      localStorage.setItem('snake.best', String(best));
+      bestEl.textContent = String(best);
+    }
+    showOverlay('通关！', '满屏了，厉害。本局 ' + score + ' 分', '再来一局');
+  }
+
+  function setDir(nx, ny) {
+    if (state === 'dead') return;
+    const ref = queue.length ? queue[queue.length - 1] : dir;
+    if (nx === -ref.x && ny === -ref.y) return;   // 不能反向
+    if (nx === ref.x && ny === ref.y) return;     // 重复方向忽略
+    if (queue.length < 2) queue.push({ x: nx, y: ny });
+    if (state === 'idle') { state = 'running'; lastTime = performance.now(); acc = 0; hideOverlay(); }
+    else if (state === 'paused') resume();
+  }
+
+  function step() {
+    if (queue.length) {
+      const d = queue.shift();
+      if (!(d.x === -dir.x && d.y === -dir.y)) dir = d;
+    }
+
+    const head = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
+
+    if (head.x < 0 || head.y < 0 || head.x >= GRID || head.y >= GRID) { die(); return; }
+
+    const willEat = head.x === food.x && head.y === food.y;
+    // 尾巴会移走，所以不把尾格算作障碍（除非正在吃）
+    const body = willEat ? snake : snake.slice(0, snake.length - 1);
+    if (body.some(s => s.x === head.x && s.y === head.y)) { die(); return; }
+
+    snake.unshift(head);
+
+    if (willEat) {
+      score++;
+      scoreEl.textContent = String(score);
+      stepMs = Math.max(MIN_STEP, BASE_STEP - score * 2);
+      placeFood();
+    } else {
+      snake.pop();
+    }
+  }
+
+  /* ---------- 绘制 ---------- */
+
+  function draw() {
+    const w = size;
+    ctx.clearRect(0, 0, w, w);
+
+    ctx.fillStyle = '#11162b';
+    roundRect(0, 0, w, w, 14);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255,255,255,.04)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i < GRID; i++) {
+      const p = Math.round(i * cell) + 0.5;
+      ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, w); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(w, p); ctx.stroke();
+    }
+
+    // 食物
+    const p = 0.5 + 0.5 * Math.sin(pulse / 170);
+    const fx = food.x * cell + cell / 2;
+    const fy = food.y * cell + cell / 2;
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,107,107,.95)';
+    ctx.shadowBlur = 8 + 10 * p;
+    ctx.fillStyle = '#ff6b6b';
+    ctx.beginPath();
+    ctx.arc(fx, fy, cell * 0.31 * (0.9 + 0.12 * p), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 蛇身
+    const n = snake.length;
+    for (let i = n - 1; i >= 0; i--) {
+      const s = snake[i];
+      const pad = cell * 0.08;
+      const t = n > 1 ? i / (n - 1) : 0;
+      const hue = 158 - 18 * t;
+      const sat = 72 - 26 * t;
+      const light = 58 - 18 * t;
+      ctx.fillStyle = i === 0 ? '#8bffc0' : 'hsl(' + hue + ',' + sat + '%,' + light + '%)';
+      roundRect(s.x * cell + pad, s.y * cell + pad, cell - pad * 2, cell - pad * 2, cell * 0.28);
+      ctx.fill();
+    }
+
+    // 蛇眼
+    if (n) {
+      const h = snake[0];
+      const cx = h.x * cell + cell / 2;
+      const cy = h.y * cell + cell / 2;
+      const px = -dir.y, py = dir.x;
+      ctx.fillStyle = '#0b1220';
+      for (const sgn of [-1, 1]) {
+        const ex = cx + dir.x * cell * 0.17 + px * cell * 0.19 * sgn;
+        const ey = cy + dir.y * cell * 0.17 + py * cell * 0.19 * sgn;
+        ctx.beginPath();
+        ctx.arc(ex, ey, cell * 0.09, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  /* ---------- 主循环 ---------- */
+
+  function loop(t) {
+    if (!lastTime) lastTime = t;
+    const dt = Math.min(t - lastTime, 250);
+    lastTime = t;
+
+    if (state === 'running') {
+      acc += dt;
+      let guard = 0;
+      while (acc >= stepMs && guard++ < 8) {
+        acc -= stepMs;
+        step();
+        if (state !== 'running') break;
+      }
+      if (acc > stepMs) acc = 0;
+    }
+
+    pulse += dt;
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  /* ---------- 输入 ---------- */
+
+  const KEYMAP = {
+    ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0],
+    w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0],
+    W: [0, -1], S: [0, 1], A: [-1, 0], D: [1, 0]
+  };
+
+  window.addEventListener('keydown', (e) => {
+    const k = KEYMAP[e.key];
+    if (k) {
+      e.preventDefault();
+      setDir(k[0], k[1]);
+      return;
+    }
+    if (e.key === ' ') {
+      e.preventDefault();
+      if (state === 'running') pause();
+      else if (state === 'paused') resume();
+      else if (state === 'idle' || state === 'dead') start();
+    }
+  }, { passive: false });
+
+  startBtn.addEventListener('click', () => {
+    if (state === 'idle' || state === 'dead') start();
+    else if (state === 'paused') resume();
+    else if (state === 'running') pause();
+  });
+
+  document.querySelectorAll('.dbtn').forEach((btn) => {
+    const map = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+    btn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      const d = map[btn.dataset.dir];
+      setDir(d[0], d[1]);
+    });
+  });
+
+  // 滑动
+  let sx = 0, sy = 0, tracking = false;
+  const stage = document.querySelector('.stage');
+
+  stage.addEventListener('touchstart', (e) => {
+    const t = e.changedTouches[0];
+    sx = t.clientX; sy = t.clientY; tracking = true;
+  }, { passive: true });
+
+  stage.addEventListener('touchmove', (e) => { e.preventDefault(); }, { passive: false });
+
+  stage.addEventListener('touchend', (e) => {
+    if (!tracking) return;
+    tracking = false;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - sx, dy = t.clientY - sy;
+    if (Math.abs(dx) < 18 && Math.abs(dy) < 18) {
+      if (state === 'running') pause();
+      else if (state === 'paused') resume();
+      else start();
+      return;
+    }
+    if (Math.abs(dx) > Math.abs(dy)) setDir(dx > 0 ? 1 : -1, 0);
+    else setDir(0, dy > 0 ? 1 : -1);
+  }, { passive: true });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) pause();
+  });
+
+  window.addEventListener('resize', layout);
+  window.addEventListener('orientationchange', () => setTimeout(layout, 120));
+
+  /* ---------- 启动 ---------- */
+
+  layout();
+  reset();
+  state = 'idle';
+  showOverlay('贪吃蛇', '滑动屏幕，或用方向键 / WASD 控制', '开始');
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
